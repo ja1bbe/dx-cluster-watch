@@ -15,6 +15,8 @@ import os
 import smtplib
 import ssl
 import urllib.request
+
+import advice
 from email.message import EmailMessage
 from email.utils import make_msgid
 from pathlib import Path
@@ -172,7 +174,7 @@ def _history_text(n: dict) -> str:
     return " → ".join(items) + "（UTC）" if items else ""
 
 
-def build_html(n: dict, sw: dict, cids: dict[str, str]) -> str:
+def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None = None) -> str:
     e = html.escape
     ent = n["entity"]
     t: dt.datetime = n["time"]
@@ -200,6 +202,21 @@ def build_html(n: dict, sw: dict, cids: dict[str, str]) -> str:
         f'<td style="padding:4px 10px">{e(v)}</td></tr>'
         for k, v in rows
     )
+    try:
+        adv = advice.rows(n, ops or [])
+    except Exception:
+        adv = []
+    adv_html = ""
+    if adv:
+        adv_tbl = "".join(
+            f'<tr><td style="padding:4px 10px;color:#666;white-space:nowrap">{e(k)}</td>'
+            f'<td style="padding:4px 10px">{e(v)}</td></tr>'
+            for k, v in adv
+        )
+        adv_html = (f'<h3 style="margin:14px 0 4px;font-size:15px">見立て（検証中）</h3>'
+                    f'<table style="border-collapse:collapse;font-size:14px">{adv_tbl}</table>'
+                    f'<p style="font-size:small;color:#666;margin:4px 0 0">スポットの時刻の、両端の昼夜の境目からの時間です。'
+                    f'太陽の位置は簡易の式で計算しています。開いている保証ではありません。</p>')
     imgs = "".join(
         f'<div style="margin-top:8px"><img src="cid:{cid}" alt="{e(name)}" style="max-width:100%"></div>'
         for name, cid in cids.items()
@@ -211,18 +228,24 @@ def build_html(n: dict, sw: dict, cids: dict[str, str]) -> str:
 <h2 style="margin:10px 0 6px">全バンド初　{e(n['band'])} {e(n['dx'])}</h2>
 <table style="border-collapse:collapse;font-size:14px">{table}</table>
 <p style="font-size:small;color:#666">国内局のスポットです。誤ったコールサインの場合があります。</p>
-{imgs}{err}
+{adv_html}{imgs}{err}
 </body></html>"""
 
 
-def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool) -> EmailMessage:
+def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
+                  ops: list[dict] | None = None) -> EmailMessage:
     msg = EmailMessage()
     msg["Subject"] = subject(n, test)
     msg["From"] = sender
     msg["To"] = to
-    msg.set_content(f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC")
+    text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
+    try:
+        text += "".join(f"\n{k}：{v}" for k, v in advice.rows(n, ops or []))
+    except Exception:
+        pass
+    msg.set_content(text)
     cids = {name: make_msgid(domain="dx-cluster-watch")[1:-1] for name, _ in charts}
-    msg.add_alternative(build_html(n, sw, cids), subtype="html")
+    msg.add_alternative(build_html(n, sw, cids, ops), subtype="html")
     html_part = msg.get_payload()[1]
     for name, png in charts:
         html_part.add_related(png, "image", "png", cid=f"<{cids[name]}>")
@@ -235,9 +258,10 @@ def send_all(notices: list[dict], dry_run: bool = False, outdir: Path = Path("ou
         return
     sw = fetch_space_weather()
     charts = make_charts(sw)
+    ops = advice.load_ops()
     sender = os.environ.get("GMAIL_USER", "dry-run@example.invalid")
     to = os.environ.get("MAIL_TO", sender)
-    msgs = [build_message(n, sw, charts, sender, to, test) for n in notices]
+    msgs = [build_message(n, sw, charts, sender, to, test, ops) for n in notices]
     if dry_run:
         outdir.mkdir(parents=True, exist_ok=True)
         for i, m in enumerate(msgs, 1):

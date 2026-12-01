@@ -28,6 +28,8 @@ class Entity:
     cont: str
     cq: str
     itu: str
+    lat: float | None = None   # 代表地点の緯度（北が正）
+    lon: float | None = None   # 代表地点の経度（東が正。cty.dat は西が正なので符号を反転して持つ）
 
 
 class CtyDat:
@@ -46,7 +48,11 @@ class CtyDat:
             # 先頭が * のものはCQ WAE専用でDXCCエンティティではない（例: *IG9）
             if main.startswith("*"):
                 continue
-            ent = Entity(name, main, cont, cq, itu)
+            try:
+                lat, lon = float(_lat), -float(_lon)
+            except ValueError:
+                lat = lon = None
+            ent = Entity(name, main, cont, cq, itu, lat, lon)
             self.entities[main] = ent
             for tok in ":".join(parts[8:]).replace("\n", " ").split(","):
                 tok = _OVR.sub("", tok).strip()
