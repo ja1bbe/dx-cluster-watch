@@ -23,8 +23,7 @@ permissions:
 
 jobs:
   watch:
-    # PCが監視している間（WATCH_MODE=pc）は何もしない
-    if: ${{ vars.WATCH_MODE != 'pc' }}
+    # PCが監視している間（WATCH_MODE=pc）は、クラスターの監視はPCに任せ、PSK の受信だけを見る（2026-12-02 から）
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -51,6 +50,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           ATNO_MARK: ${{ vars.ATNO_MARK }}
+          WATCH_MODE: ${{ vars.WATCH_MODE }}
           WATCH_TEST: ${{ inputs.test }}
           PRETEND_UNWORKED: ${{ inputs.pretend_unworked }}
         run: >
