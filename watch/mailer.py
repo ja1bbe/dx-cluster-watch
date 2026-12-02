@@ -35,6 +35,7 @@ LABEL_COLORS = {
     "SDR": "#4fa3e0",
     "DXSCAPE": "#c0392b",
     "DXSummit": "#e67e22",
+    "PSK": "#2e86c1",
     "DX Summit": "#e67e22",
 }
 CLUSTER_SOURCES = ("DXSCAPE", "DXSummit", "DX Summit")
@@ -160,7 +161,10 @@ def subject(n: dict, test: bool = False) -> str:
     # dxscape_watch.py と同じ形: [起源] 印 バンド コール (エンティティ)
     # 印は dxcc_notify.SUBJECT_MARK['ATNO'] と同じものを、リポジトリ変数 ATNO_MARK に入れておく
     mark = os.environ.get("ATNO_MARK") or "全バンド初"
-    s = f"[{n['source']}] {mark} {n['band']} {n['dx']} ({n['entity'].name})"
+    if n["source"] == "PSK":   # コールサインは分からないので、エンティティ名を出す
+        s = f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）"
+    else:
+        s = f"[{n['source']}] {mark} {n['band']} {n['dx']} ({n['entity'].name})"
     return ("【試験】" if test else "") + s
 
 
@@ -183,7 +187,22 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
     kp_now = f"{sw['kp'][-1][1]:.2f}" if sw.get("kp") else "取得できず"
     sp_now = f"{sw['speed'][-1][1]:.0f} km/s" if sw.get("speed") else "取得できず"
 
-    rows = [
+    psk = n.get("psk")
+    if psk:
+        kind = "日本の局の受信（PSK Reporter）"
+        per = [f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局・抜き取り{x.get('s', '-')}回"
+               + (f"、{x['snr']} dB" if x.get("snr") is not None else "") + f"（最後 {x['t']:%H:%M} UTC）" for x in psk]
+        rows = [
+            ("エンティティ", f"{ent.name}（{ent.prefix}、{ent.cont}）"),
+            ("受信したバンド", n["band"]),
+            ("最後に受信", f"{t:%H:%M} UTC（{t.astimezone(JST):%H:%M} JST）ごろの抜き取り"),
+        ] + [("バンドごと" if i == 0 else "", v) for i, v in enumerate(per)] + [
+            ("通知したPC", "GitHub（PSK の受信は常時）"),
+            ("捉えた起源", "PSK Reporter（日本の局の受信を、JA1BBE が20分ごとに8分間抜き取り）"),
+            ("最新のKp", kp_now), ("太陽風速度", sp_now),
+        ]
+    else:
+        rows = [
         ("コール", n["dx"]),
         ("エンティティ", f"{ent.name}（{ent.prefix}、{ent.cont}）"),
         ("周波数", f"{n['khz']:.1f} kHz（{n['band']}, FT8）"),
@@ -191,11 +210,11 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         ("コメント", n.get("comment") or "-"),
         ("スポッター", n.get("spotter") or "-"),
         ("通知したPC", "GitHub（IC-7850停止中の代行）"),
-    ]
-    hist = _history_text(n)
-    if hist:
-        rows.append(("捉えた起源", hist))
-    rows += [("最新のKp", kp_now), ("太陽風速度", sp_now)]
+        ]
+        hist = _history_text(n)
+        if hist:
+            rows.append(("捉えた起源", hist))
+        rows += [("最新のKp", kp_now), ("太陽風速度", sp_now)]
 
     table = "".join(
         f'<tr><td style="padding:4px 10px;color:#666;white-space:nowrap">{e(k)}</td>'
@@ -222,12 +241,15 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         for name, cid in cids.items()
     )
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
+    note = ("日本の局が、このエンティティの信号を受信しました。コールサインと周波数は分かりません。"
+            "WSJT-X の画面やクラスターで、いま出ている局を確かめてください。まれに誤った解読のことがあります。"
+            if psk else "国内局のスポットです。誤ったコールサインの場合があります。")
     return f"""<html><body style="font-family:sans-serif">
 <div><span style="background:{color};color:#fff;padding:3px 10px;border-radius:4px;font-weight:bold">{e(n['source'])}</span>
 <span style="color:#666;margin-left:8px">{e(kind)}</span></div>
-<h2 style="margin:10px 0 6px">全バンド初　{e(n['band'])} {e(n['dx'])}</h2>
+<h2 style="margin:10px 0 6px">全バンド初　{e(n['band'])} {e(n['dx'] or ent.name)}</h2>
 <table style="border-collapse:collapse;font-size:14px">{table}</table>
-<p style="font-size:small;color:#666">国内局のスポットです。誤ったコールサインの場合があります。</p>
+<p style="font-size:small;color:#666">{e(note)}</p>
 {adv_html}{imgs}{err}
 </body></html>"""
 
@@ -238,7 +260,12 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
     msg["Subject"] = subject(n, test)
     msg["From"] = sender
     msg["To"] = to
-    text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
+    if n.get("psk"):
+        p = n["psk"]
+        text = (f"{subject(n, test)}\n{n['entity'].name}  {n['band']}  最後 {n['time']:%H:%M} UTC\n"
+                + "\n".join(f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局" for x in p))
+    else:
+        text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
     try:
         text += "".join(f"\n{k}：{v}" for k, v in advice.rows(n, ops or []))
     except Exception:

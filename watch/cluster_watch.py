@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """JA局のスポット（DXSCAPE／DX Summit）から、JA1BBEが全バンド未交信のエンティティを見つけて通知する。
+あわせて、日本の局が PSK Reporter で受信した未交信エンティティも知らせる（2026-12-02 追加。下の psk_notices）。
 
 GitHub Actions（10分ごと、1回実行）と、PC（--loop で常駐）の両方で同じスクリプトを使う。
 
@@ -37,6 +38,9 @@ import mailer  # noqa: E402
 UTC = dt.timezone.utc
 UA = os.environ.get("WATCH_USER_AGENT", "dx-cluster-watch (amateur radio, non-commercial)")
 DXSUMMIT_URL = os.environ.get("DXSUMMIT_URL", "https://www.dxsummit.fi/api/v1/spots?limit=500")
+# propagation が20分ごとに作る「直近3時間に日本の局が受信したエンティティ」（PSK Reporter の抜き取り。確かな受信だけ）
+NOW_URL = os.environ.get("PSK_NOW_URL", "https://raw.githubusercontent.com/ja1bbe/propagation/main/data/summary/now.json")
+PSK_WINDOW_MIN = 60   # 最後の受信がこの分数より前なら知らせない
 
 # dxscape_watch.py と同じ（ダイヤル周波数から +0〜+3 kHz を FT8 とみなす）
 FT8_DIALS = [1840, 1908, 3531, 3573, 7041, 7074, 10136, 14074,
@@ -174,13 +178,70 @@ def load_worked(args) -> set[str]:
     return worked
 
 
+def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datetime,
+                dedup: dt.timedelta, log_rows: list) -> tuple[list[dict], int]:
+    """日本の局が PSK Reporter で受信した、全バンド未交信のエンティティ（コールサインは分からない）。
+
+    propagation の now.json の hits は、日本の局2局以上・2つ以上のコールエリア・抜き取り3回以上・
+    クラスターのスポットと同じ時間帯のいずれかを満たす「確かな受信」だけ。最後の受信が60分以内のものを、
+    同じエンティティ＋バンドは6時間に1回だけ知らせる。クラスターで同じエンティティ＋バンドを
+    知らせたばかりのときは出さない。
+    """
+    try:
+        if NOW_URL.startswith(("http://", "https://")):
+            data = json.loads(http_get(NOW_URL))
+        else:
+            data = json.loads(Path(NOW_URL).read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        print(f"[PSK] 取得失敗: {type(e).__name__}", file=sys.stderr)
+        return [], 0
+    by_name = {e.name: e for e in cty.entities.values()}
+    found: dict[str, list] = {}
+    for band, v in ((data.get("recent") or {}).get("bands") or {}).items():
+        for h in v.get("hits") or []:
+            name = h.get("name")
+            if not name or name == "Japan" or name in worked or name not in by_name:
+                continue
+            last = parse_time(h.get("last"))
+            if not last or now - last > dt.timedelta(minutes=PSK_WINDOW_MIN):
+                continue
+            # クラスターで同じエンティティ＋バンドを知らせたばかりなら、そのバンドは除く
+            if any(r.get("ent") == name and k.endswith(f"|{band}") and not k.startswith("PSK|")
+                   and (lambda t: t and now - t < dedup)(parse_time(r.get("last_notified")))
+                   for k, r in state.items()):
+                continue
+            found.setdefault(name, []).append({**h, "band": band, "t": last})
+    out = []
+    for name, hs in found.items():   # 全バンド未交信なので、エンティティごとに1通（受信したバンドをまとめる）
+        hs.sort(key=lambda x: int(x["band"].rstrip("m")), reverse=True)
+        last = max(x["t"] for x in hs)
+        key = f"PSK|{name}"
+        rec = state.setdefault(key, {"history": [], "last_notified": None, "ent": name})
+        item = ["PSK", last.isoformat(timespec="minutes")]
+        if item not in rec["history"]:
+            rec["history"] = (rec["history"] + [item])[-10:]
+        prev = parse_time(rec["last_notified"])
+        if prev and now - prev < dedup:
+            continue
+        rec["last_notified"] = now.isoformat(timespec="seconds")
+        bands = "・".join(x["band"] for x in hs)
+        out.append({"source": "PSK", "dx": "", "band": bands, "khz": None, "time": last, "entity": by_name[name],
+                    "comment": "", "spotter": "", "history": list(rec["history"]), "psk": hs})
+        fields = "・".join(sorted({f for x in hs for f in (x.get("f") or [])})) or "-"
+        log_rows.append([now.isoformat(timespec="seconds"), "PSK", "", name, bands, "", f"大区画 {fields}", "通知"])
+    n_unworked = len(found)
+    return out, n_unworked
+
+
 def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
     now = dt.datetime.now(UTC)
     window = dt.timedelta(minutes=args.window_min)
     dedup = dt.timedelta(minutes=args.dedup_min)
 
     spots: list[dict] = []
-    for name, fn in SOURCES:
+    # PC（dxscape_watch.py）が動いている間は、クラスターの監視はPCに任せ、PSK の受信だけを見る
+    pc_mode = os.environ.get("WATCH_MODE", "") == "pc"
+    for name, fn in (() if pc_mode else SOURCES):
         try:
             got = fn()
         except Exception as e:  # noqa: BLE001
@@ -222,9 +283,13 @@ def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
                                  band, f"{s['khz']:.1f}", s["spotter"], "重複のため省略"])
             continue
         rec["last_notified"] = now.isoformat(timespec="seconds")
+        rec["ent"] = ent.name
         notices.append({**s, "dx": dx, "band": band, "entity": ent, "history": list(rec["history"])})
         log_rows.append([now.isoformat(timespec="seconds"), s["source"], dx, ent.name,
                          band, f"{s['khz']:.1f}", s["spotter"], "通知"])
+    psk = psk_notices(cty, worked, state, now, dedup, log_rows)
+    counts["PSK未交信"] = psk[1]
+    notices += psk[0]
     counts["通知"] = len(notices)
 
     # 48時間より古い記録は消す
@@ -237,7 +302,7 @@ def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
     print(" ".join(f"{k}={v}" for k, v in counts.items()))
     if not args.quiet_log:
         for n in notices:
-            print(f"  通知: [{n['source']}] {n['dx']} {n['band']} {n['entity'].name}")
+            print(f"  通知: [{n['source']}] {n['dx'] or '-'} {n['band']} {n['entity'].name}")
 
     if log_rows and args.log:
         p = Path(args.log)
