@@ -161,8 +161,9 @@ def subject(n: dict, test: bool = False) -> str:
     # dxscape_watch.py と同じ形: [起源] 印 バンド コール (エンティティ)
     # 印は dxcc_notify.SUBJECT_MARK['ATNO'] と同じものを、リポジトリ変数 ATNO_MARK に入れておく
     mark = os.environ.get("ATNO_MARK") or "全バンド初"
-    if n["source"] == "PSK":   # コールサインは分からないので、エンティティ名を出す
-        s = f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）"
+    if n["source"] == "PSK":   # 相手のコールサインが分かればそれも、分からなければエンティティ名だけ
+        s = (f"[PSK] {mark} {n['band']} {n['dx']} ({n['entity'].name})（日本で受信）" if n.get("dx")
+             else f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）")
     else:
         s = f"[{n['source']}] {mark} {n['band']} {n['dx']} ({n['entity'].name})"
     return ("【試験】" if test else "") + s
@@ -176,6 +177,13 @@ def _history_text(n: dict) -> str:
         except (TypeError, ValueError):
             items.append(src)
     return " → ".join(items) + "（UTC）" if items else ""
+
+
+def _hm(iso) -> str:
+    try:
+        return dt.datetime.strptime(iso, "%Y-%m-%dT%H:%MZ").strftime("%H:%M")
+    except (TypeError, ValueError):
+        return "-"
 
 
 def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None = None) -> str:
@@ -192,8 +200,13 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         kind = "日本の局の受信（PSK Reporter）"
         per = [f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局・抜き取り{x.get('s', '-')}回"
                + (f"、{x['snr']} dB" if x.get("snr") is not None else "") + f"（最後 {x['t']:%H:%M} UTC）" for x in psk]
+        calls = [f"{x['band']}：{c['c']}"
+                 + (f"　{c['khz']:.1f} kHz" if c.get("khz") else "")
+                 + f"（日本の局 {c.get('ja', '-')}局、{_hm(c.get('t'))} UTC）"
+                 for x in psk for c in (x.get("calls") or [])]
         rows = [
             ("エンティティ", f"{ent.name}（{ent.prefix}、{ent.cont}）"),
+        ] + [("受信した局" if i == 0 else "", v) for i, v in enumerate(calls)] + [
             ("受信したバンド", n["band"]),
             ("最後に受信", f"{t:%H:%M} UTC（{t.astimezone(JST):%H:%M} JST）ごろの抜き取り"),
         ] + [("バンドごと" if i == 0 else "", v) for i, v in enumerate(per)] + [
@@ -241,8 +254,10 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         for name, cid in cids.items()
     )
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
-    note = ("日本の局が、このエンティティの信号を受信しました。コールサインと周波数は分かりません。"
-            "WSJT-X の画面やクラスターで、いま出ている局を確かめてください。まれに誤った解読のことがあります。"
+    note = (("日本の局が、このエンティティの信号を受信しました。"
+             + ("「受信した局」の周波数は、ダイヤルではなく信号そのものの周波数です（FT8 なら、ダイヤル＋音の高さ）。"
+                if any(x.get("calls") for x in psk) else "コールサインと周波数は分かりません。")
+             + "WSJT-X の画面やクラスターで、いま出ている局を確かめてください。まれに誤った解読のことがあります。")
             if psk else "国内局のスポットです。誤ったコールサインの場合があります。")
     return f"""<html><body style="font-family:sans-serif">
 <div><span style="background:{color};color:#fff;padding:3px 10px;border-radius:4px;font-weight:bold">{e(n['source'])}</span>
@@ -263,6 +278,8 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
     if n.get("psk"):
         p = n["psk"]
         text = (f"{subject(n, test)}\n{n['entity'].name}  {n['band']}  最後 {n['time']:%H:%M} UTC\n"
+                + "".join(f"{x['band']}：{c['c']}" + (f"  {c['khz']:.1f} kHz" if c.get("khz") else "") + "\n"
+                          for x in p for c in (x.get("calls") or []))
                 + "\n".join(f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局" for x in p))
     else:
         text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"

@@ -180,7 +180,8 @@ def load_worked(args) -> set[str]:
 
 def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datetime,
                 dedup: dt.timedelta, log_rows: list) -> tuple[list[dict], int]:
-    """日本の局が PSK Reporter で受信した、全バンド未交信のエンティティ（コールサインは分からない）。
+    """日本の局が PSK Reporter で受信した、全バンド未交信のエンティティ。
+    相手のコールサインと周波数は now.json の calls にあれば添える（直近3時間・バンドごと最大3局。2026-12-04 から）。
 
     propagation の now.json の hits は、日本の局2局以上・2つ以上のコールエリア・抜き取り3回以上・
     クラスターのスポットと同じ時間帯のいずれかを満たす「確かな受信」だけ。最後の受信が60分以内のものを、
@@ -225,10 +226,13 @@ def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datet
             continue
         rec["last_notified"] = now.isoformat(timespec="seconds")
         bands = "・".join(x["band"] for x in hs)
-        out.append({"source": "PSK", "dx": "", "band": bands, "khz": None, "time": last, "entity": by_name[name],
+        # 相手のコールサイン（now.json の calls。受信した日本の局が多いもの・新しいものを先に）。2026-12-04 追加
+        calls = sorted((c for x in hs for c in (x.get("calls") or [])), key=lambda c: (c.get("ja", 0), c.get("t", "")), reverse=True)
+        dx = calls[0]["c"] if calls else ""
+        out.append({"source": "PSK", "dx": dx, "band": bands, "khz": None, "time": last, "entity": by_name[name],
                     "comment": "", "spotter": "", "history": list(rec["history"]), "psk": hs})
         fields = "・".join(sorted({f for x in hs for f in (x.get("f") or [])})) or "-"
-        log_rows.append([now.isoformat(timespec="seconds"), "PSK", "", name, bands, "", f"大区画 {fields}", "通知"])
+        log_rows.append([now.isoformat(timespec="seconds"), "PSK", dx, name, bands, "", f"大区画 {fields}", "通知"])
     n_unworked = len(found)
     return out, n_unworked
 
