@@ -326,7 +326,7 @@ def send_all(notices: list[dict], dry_run: bool = False, outdir: Path = Path("ou
     aur = pathmap.load_aurora()
     for n in notices:
         try:
-            n["pathmap"] = pathmap.for_notice(n, aur)
+            n["pathmap"] = pathmap.for_notice(n, aur, advice.find_op(ops, n.get("dx", ""), n["time"]))
         except Exception as e:  # noqa: BLE001  地図が作れなくても通知は送る
             print(f"方位の地図を作れませんでした: {e}")
     sender = os.environ.get("GMAIL_USER", "dry-run@example.invalid")

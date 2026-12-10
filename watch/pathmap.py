@@ -253,15 +253,18 @@ def draw(st, my_grid, tla, tlo, label, res, aur) -> bytes | None:
     return buf.getvalue()
 
 
-def for_notice(n: dict, aur) -> dict | None:
-    """通知1件ぶんの方位の助言と地図。位置が分からなければ None"""
+def for_notice(n: dict, aur, op: dict | None = None) -> dict | None:
+    """通知1件ぶんの方位の助言と地図。位置が分からなければ None。
+    op は運用中のペディションの予定（advice.find_op の結果）。運用地が分かればそれを使う（見立ての欄と同じ位置）"""
     my_grid = os.environ.get("MY_GRID", "PM95RN")
     st = grid_ll(my_grid)
     ent = n.get("entity")
     pos = grid_ll(n.get("grid") or "")
-    how = "グリッド" if pos else "エンティティの代表位置（cty.dat）"
+    how = "グリッド"
+    if not pos and op and op.get("lat") is not None and op.get("lon") is not None:
+        pos, how = (float(op["lat"]), float(op["lon"])), "ペディションの運用地"
     if not pos and ent is not None and ent.lat is not None and ent.lon is not None:
-        pos = (ent.lat, ent.lon)
+        pos, how = (ent.lat, ent.lon), "エンティティの代表位置（cty.dat）"
     if not st or not pos:
         return None
     res = analyse(st, pos[0], pos[1], aur)
