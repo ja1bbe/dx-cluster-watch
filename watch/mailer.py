@@ -17,6 +17,7 @@ import ssl
 import urllib.request
 
 import advice
+import pathmap
 from email.message import EmailMessage
 from email.utils import make_msgid
 from pathlib import Path
@@ -251,8 +252,22 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
                     f'太陽の位置は簡易の式で計算しています。開いている保証ではありません。</p>')
     imgs = "".join(
         f'<div style="margin-top:8px"><img src="cid:{cid}" alt="{e(name)}" style="max-width:100%"></div>'
-        for name, cid in cids.items()
+        for name, cid in cids.items() if name != "pathmap"
     )
+    # 方位の地図とおすすめの方位（2026-12-10 追加。pathmap.py）
+    pm = n.get("pathmap")
+    pm_html = ""
+    if pm:
+        pm_tbl = "".join(
+            f'<tr><td style="padding:4px 10px;color:#666;white-space:nowrap;vertical-align:top">{e(k)}</td>'
+            f'<td style="padding:4px 10px">{e(v)}</td></tr>' for k, v in pm["rows"])
+        pm_img = (f'<div style="margin-top:6px"><img src="cid:{cids["pathmap"]}" alt="方位の地図" style="max-width:100%;width:520px"></div>'
+                  if "pathmap" in cids else "")
+        pm_html = (f'<h3 style="margin:14px 0 4px;font-size:15px">方位とオーロラ帯（検証中）</h3>'
+                   f'<table style="border-collapse:collapse;font-size:14px">{pm_tbl}</table>{pm_img}'
+                   f'<p style="font-size:small;color:#666;margin:4px 0 0">自局を中心にした地図です（中心からの方向が方位、距離は中心からの距離）。'
+                   f'橙の線が短経路、水色がオーロラ帯を避けて曲がる経路の目安、灰色の点線が長経路。緑・赤の点はオーロラ帯（NOAA OVATION の予測）。'
+                   f'どの方位で呼ぶかは、オペレーターの判断です。</p>')
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
     note = (("日本の局が、このエンティティの信号を受信しました。"
              + ("「受信した局」の周波数は、ダイヤルではなく信号そのものの周波数です（FT8 なら、ダイヤル＋音の高さ）。"
@@ -265,7 +280,7 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
 <h2 style="margin:10px 0 6px">全バンド初　{e(n['band'])} {e(n['dx'] or ent.name)}</h2>
 <table style="border-collapse:collapse;font-size:14px">{table}</table>
 <p style="font-size:small;color:#666">{e(note)}</p>
-{adv_html}{imgs}{err}
+{pm_html}{adv_html}{imgs}{err}
 </body></html>"""
 
 
@@ -287,6 +302,11 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
         text += "".join(f"\n{k}：{v}" for k, v in advice.rows(n, ops or []))
     except Exception:
         pass
+    pm = n.get("pathmap")
+    if pm:
+        text += "".join(f"\n{k}：{v}" for k, v in pm["rows"])
+        if pm.get("png"):
+            charts = list(charts) + [("pathmap", pm["png"])]
     msg.set_content(text)
     cids = {name: make_msgid(domain="dx-cluster-watch")[1:-1] for name, _ in charts}
     msg.add_alternative(build_html(n, sw, cids, ops), subtype="html")
@@ -303,6 +323,12 @@ def send_all(notices: list[dict], dry_run: bool = False, outdir: Path = Path("ou
     sw = fetch_space_weather()
     charts = make_charts(sw)
     ops = advice.load_ops()
+    aur = pathmap.load_aurora()
+    for n in notices:
+        try:
+            n["pathmap"] = pathmap.for_notice(n, aur)
+        except Exception as e:  # noqa: BLE001  地図が作れなくても通知は送る
+            print(f"方位の地図を作れませんでした: {e}")
     sender = os.environ.get("GMAIL_USER", "dry-run@example.invalid")
     to = os.environ.get("MAIL_TO", sender)
     msgs = [build_message(n, sw, charts, sender, to, test, ops) for n in notices]
