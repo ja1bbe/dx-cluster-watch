@@ -266,7 +266,10 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         pm_html = (f'<h3 style="margin:14px 0 4px;font-size:15px">方位とオーロラ帯（検証中）</h3>'
                    f'<table style="border-collapse:collapse;font-size:14px">{pm_tbl}</table>{pm_img}'
                    f'<p style="font-size:small;color:#666;margin:4px 0 0">自局を中心にした地図です（中心からの方向が方位、距離は中心からの距離）。'
-                   f'橙の線が短経路、水色がオーロラ帯を避けて曲がる経路の目安、灰色の点線が長経路。緑・赤の点はオーロラ帯（NOAA OVATION の予測）。'
+                   f'黄色の線が短経路、紫の点線がオーロラ帯を避けて曲がる経路の目安、水色の点線が長経路。'
+                   f'紺が昼の海、黒が夜（太陽高度 −6° 以下）、紫がかった帯が薄明で、スポットの時刻の状態です。'
+                   f'緑・赤はオーロラ帯（NOAA OVATION の予測）。橙の点線が地磁気緯度 ±60°（静穏時のオーロラ帯の赤道側の縁の目安）、'
+                   f'白い点線が 0°・±30°・±70°（地磁気を双極子で近似）。'
                    f'どの方位で呼ぶかは、オペレーターの判断です。</p>')
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
     note = (("日本の局が、このエンティティの信号を受信しました。"

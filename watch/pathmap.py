@@ -171,18 +171,40 @@ def _xy(st, la, lo):
     return r * math.sin(az * R), r * math.cos(az * R)
 
 
-def draw(st, my_grid, tla, tlo, label, res, aur) -> bytes | None:
+def sun_elev(lat, lon, t):
+    """太陽高度（度）。t は UTC の datetime。lat, lon は数値でも numpy の配列でもよい（ナウキャストの sunElev と同じ式）"""
+    import numpy as np
+    doy = t.timetuple().tm_yday
+    hr = t.hour + t.minute / 60 + t.second / 3600
+    g = 2 * math.pi / 365 * (doy - 1 + (hr - 12) / 24)
+    eq = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                   - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    dec = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+           + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    ha = np.radians((hr * 60 + eq + 4 * np.asarray(lon)) / 4 - 180)
+    la = np.radians(np.asarray(lat))
+    return np.degrees(np.arcsin(np.sin(la) * math.sin(dec) + np.cos(la) * math.cos(dec) * np.cos(ha)))
+
+
+def draw(st, my_grid, tla, tlo, label, res, aur, when=None) -> bytes | None:
+    """正距方位図。色はナウキャストの地図と同じ（昼の海＝紺、夜＝黒、薄明＝紫、オーロラ帯＝緑・赤）。
+    when（UTC）の昼夜を塗り、地磁気緯度線（0°・±30°・±60°・±70°。±60°は橙）を最初から引く"""
     try:
+        import datetime as _dt
+        import numpy as np
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib.patches import Circle, Polygon
     except ImportError:
         return None
-    fig, ax = plt.subplots(figsize=(5.2, 5.2), dpi=130)
-    fig.patch.set_facecolor("#ffffff")
+    when = (when or _dt.datetime.now(_dt.timezone.utc)).astimezone(_dt.timezone.utc)
+    OCEAN, LANDC, LANDE, INKC = "#163250", "#355a3e", "#7a9a80", "#e6edf5"
+    fig, ax = plt.subplots(figsize=(5.2, 5.6), dpi=130)
+    fig.patch.set_facecolor("#0d1622")
     ax.set_aspect("equal"); ax.axis("off")
-    ax.add_patch(Circle((0, 0), 1.0, facecolor="#e6f0f8", edgecolor="#8aa6bf", lw=1))
+    clip = Circle((0, 0), 1.0, transform=ax.transData)
+    ax.add_patch(Circle((0, 0), 1.0, facecolor=OCEAN, edgecolor="#5f7894", lw=1, zorder=0))
     # 陸地
     try:
         rings = json.loads(LAND.read_text(encoding="utf-8"))["rings"]
@@ -192,63 +214,123 @@ def draw(st, my_grid, tla, tlo, label, res, aur) -> bytes | None:
         pts = [_xy(st, la, lo) for lo, la in ring]
         jump = any(math.hypot(a[0] - b[0], a[1] - b[1]) > 0.25 for a, b in zip(pts, pts[1:]))
         if not jump and len(pts) > 2:
-            ax.add_patch(Polygon(pts, closed=True, facecolor="#cfd8c4", edgecolor="#9aa88e", lw=0.4))
+            ax.add_patch(Polygon(pts, closed=True, facecolor=LANDC, edgecolor=LANDE, lw=0.4, zorder=1))
         else:
             seg = [pts[0]]
             for a, b in zip(pts, pts[1:]):
                 if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.25:
                     if len(seg) > 1:
-                        ax.plot(*zip(*seg), color="#9aa88e", lw=0.4)
+                        ax.plot(*zip(*seg), color=LANDE, lw=0.4, zorder=1)
                     seg = [b]
                 else:
                     seg.append(b)
             if len(seg) > 1:
-                ax.plot(*zip(*seg), color="#9aa88e", lw=0.4)
-    # オーロラ帯
+                ax.plot(*zip(*seg), color=LANDE, lw=0.4, zorder=1)
+    # 昼夜・薄明とオーロラ帯（1点ずつ逆投影して色を決める）
+    N = 320
+    v = (np.arange(N) + 0.5) / N * 2 - 1
+    X, Y = np.meshgrid(v, -v)
+    rr = np.hypot(X, Y)
+    az = np.arctan2(X, Y)
+    d = np.minimum(rr, 1.0) * math.pi
+    p1, l1 = st[0] * R, st[1] * R
+    la = np.arcsin(np.sin(p1) * np.cos(d) + np.cos(p1) * np.sin(d) * np.cos(az))
+    lo = l1 + np.arctan2(np.sin(az) * np.sin(d) * np.cos(p1), np.cos(d) - np.sin(p1) * np.sin(la))
+    la, lo = np.degrees(la), (np.degrees(lo) + 540) % 360 - 180
+    e = sun_elev(la, lo, when)
+    rgba = np.zeros((N, N, 4))
+    night = e < -6
+    tw = (e >= -6) & (e < 0)
+    rgba[night] = (2 / 255, 5 / 255, 12 / 255, 175 / 255)
+    rgba[tw, 0], rgba[tw, 1], rgba[tw, 2] = 40 / 255, 34 / 255, 80 / 255
+    rgba[tw, 3] = (70 + (-e[tw] / 6) * 70) / 255
     if aur:
-        xs, ys, cs = [], [], []
-        for (lo, la), a in aur["grid"].items():
-            if a >= 10:
-                x, y = _xy(st, la, lo if lo <= 180 else lo - 360)
-                xs.append(x); ys.append(y); cs.append("#d9534f" if a >= 30 else "#3cb371")
-        if xs:
-            ax.scatter(xs, ys, s=3, c=cs, alpha=0.45, linewidths=0, zorder=2)
+        A = np.zeros((360, 181))
+        for (glo, gla), val in aur["grid"].items():
+            A[glo % 360, gla + 90] = val
+        av = A[np.rint(lo).astype(int) % 360, np.clip(np.rint(la).astype(int), -90, 90) + 90]
+        m1 = (av >= 10) & (av < 30)
+        m2 = av >= 30
+        rgba[m1, 0], rgba[m1, 1], rgba[m1, 2] = 80 / 255, 220 / 255, 140 / 255
+        rgba[m1, 3] = np.maximum(rgba[m1, 3], (70 + av[m1] * 3) / 255)
+        rgba[m2] = (240 / 255, 90 / 255, 80 / 255, 190 / 255)
+    rgba[rr > 1] = 0
+    im = ax.imshow(rgba, extent=(-1, 1, -1, 1), zorder=2, interpolation="bilinear")
+    im.set_clip_path(clip)
+    # 地磁気緯度線（双極子近似）
+    placed = []
+    for L in (60, -60, 0, 30, -30, 70, -70):
+        key = abs(L) == 60
+        pts = [_xy(st, *dest(GMPOLE[0], GMPOLE[1], a, (90 - L) * R * EARTH)) for a in range(0, 362, 2)]
+        seg, segs = [pts[0]], []
+        for a, b in zip(pts, pts[1:]):
+            if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.25:
+                segs.append(seg); seg = [b]
+            else:
+                seg.append(b)
+        segs.append(seg)
+        for sg in segs:
+            if len(sg) > 1:
+                ln, = ax.plot(*zip(*sg), color="#f08a4b" if key else "#e1e1eb", alpha=0.95 if key else 0.6,
+                              lw=1.3 if key else 0.7, ls=(0, (6, 3)) if key else (0, (2, 4)), zorder=3)
+                ln.set_clip_path(clip)
+        # 数字は自局の近くと短経路を避けた、中心に近い点に置く
+        tx0, ty0 = _xy(st, tla, tlo)
+        best = None
+        for x, y in pts:
+            dd = math.hypot(x, y)
+            vx, vy = tx0, ty0
+            tt = max(0.0, min(1.0, (x * vx + y * vy) / ((vx * vx + vy * vy) or 1)))
+            off = math.hypot(x - tt * vx, y - tt * vy)
+            if (0.12 < dd < 0.9 and off > 0.12 and all(math.hypot(x - px_, y - py_) > 0.12 for px_, py_ in placed)
+                    and (best is None or dd < best[0])):
+                best = (dd, x, y)
+        if best:
+            placed.append((best[1], best[2]))
+            ax.text(best[1] + 0.015, best[2] + 0.015, "0" if L == 0 else f"{'N' if L > 0 else 'S'}{abs(L)}",
+                    fontsize=6.5, fontweight="bold", color="#f08a4b" if key else "#e1e1eb", zorder=4)
     # 距離の輪と方位
     for km in (5000, 10000, 15000):
-        ax.add_patch(Circle((0, 0), km / HALF, fill=False, edgecolor="#9fb3c6", lw=0.5, ls=(0, (3, 3))))
-        ax.text(0.01, km / HALF + 0.01, f"{km // 1000}k km", fontsize=6, color="#6b7f92")
+        ax.add_patch(Circle((0, 0), km / HALF, fill=False, edgecolor="#56677a", lw=0.6, ls=(0, (3, 4)), zorder=3))
+        ax.text(0.01, km / HALF + 0.01, f"{km // 1000}k km", fontsize=6, color="#9fb0c2", zorder=4)
     for a in range(0, 360, 30):
-        ax.text(1.07 * math.sin(a * R), 1.07 * math.cos(a * R), f"{a}", fontsize=7, ha="center", va="center", color="#40566b")
+        ax.text(1.07 * math.sin(a * R), 1.07 * math.cos(a * R), f"{a}", fontsize=7, ha="center", va="center", color=INKC)
     # 経路
     tx, ty = _xy(st, tla, tlo)
     lpx, lpy = math.sin(res["lp"] * R), math.cos(res["lp"] * R)
-    ax.plot([0, lpx], [0, lpy], color="#7d8b99", lw=1.4, ls=(0, (5, 4)), zorder=3)
-    ax.plot([math.sin(res["az"] * R), tx], [math.cos(res["az"] * R), ty], color="#7d8b99", lw=1.4, ls=(0, (5, 4)), zorder=3)
-    ax.plot([0, tx], [0, ty], color="#f0a020", lw=2.4, zorder=4)
+    ax.plot([0, lpx], [0, lpy], color="#7fd3c6", lw=1.4, ls=(0, (5, 4)), zorder=5)
+    ax.plot([math.sin(res["az"] * R), tx], [math.cos(res["az"] * R), ty], color="#7fd3c6", lw=1.4, ls=(0, (5, 4)), zorder=5)
+    ax.plot([0, tx], [0, ty], color="#f0b429", lw=2.4, zorder=6)
     if res.get("skew"):
-        px = [_xy(st, la, lo) for la, lo in res["skew"]["pts"]]
-        ax.plot(*zip(*px), color="#1fa8d6", lw=2.2, zorder=5)
-    ax.plot([0], [0], marker="*", color="#1d2733", ms=11, zorder=6)
-    ax.plot([tx], [ty], marker="o", color="#f0a020", mec="#ffffff", ms=8, zorder=6)
-    ax.text(tx + 0.03, ty + 0.03, label, fontsize=9, fontweight="bold", color="#1d2733", zorder=7,
-            bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec="none", alpha=0.8))
+        px = [_xy(st, la_, lo_) for la_, lo_ in res["skew"]["pts"]]
+        ax.plot(*zip(*px), color="#c77dff", lw=2.2, ls=(0, (3, 2)), zorder=7)
+    ax.plot([0], [0], marker="*", color="#ffffff", mec="#0d1622", ms=12, zorder=8)
+    ax.plot([tx], [ty], marker="o", color="#f0b429", mec="#ffffff", ms=8, zorder=8)
+    ax.text(tx + 0.03, ty + 0.03, label, fontsize=9, fontweight="bold", color="#0d1622", zorder=9,
+            bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec="none", alpha=0.9))
     # 凡例
-    lg = [("short path", "#f0a020", "-"), ("skewed (avoid aurora)", "#1fa8d6", "-"), ("long path", "#7d8b99", "--"),
-          ("aurora >=30%", "#d9534f", "."), ("aurora 10-30%", "#3cb371", ".")]
-    for i, (t, c, s) in enumerate(lg):
-        y = -1.12 - i * 0.075
-        if s == ".":
-            ax.plot([-1.08], [y], marker="s", color=c, ms=5, alpha=0.6)
-        else:
-            ax.plot([-1.13, -1.03], [y, y], color=c, lw=2, ls=s)
-        ax.text(-0.99, y, t, fontsize=6.5, va="center", color="#33475b")
+    lg = [("short path", "#f0b429", "-"), ("skewed (avoid aurora)", "#c77dff", (0, (3, 2))),
+          ("long path", "#7fd3c6", "--"), ("geomag. lat. 60", "#f08a4b", (0, (6, 3))),
+          ("geomag. lat. 0/30/70", "#e1e1eb", (0, (2, 4)))]
+    for i, (t, c, ls_) in enumerate(lg):
+        y = -1.12 - i * 0.07
+        ax.plot([-1.13, -1.03], [y, y], color=c, lw=2, ls=ls_)
+        ax.text(-0.99, y, t, fontsize=6.3, va="center", color=INKC)
+    sq = [("day (sea)", OCEAN, "#5f7894"), ("night (sun < -6 deg)", "#05080d", "#555"), ("twilight", "#3a3550", None),
+          ("aurora 10-30%", "#50dc8c", None), ("aurora >=30%", "#f05a50", None)]
+    for i, (t, c, ec) in enumerate(sq):
+        y = -1.12 - i * 0.07
+        ax.plot([-0.28], [y], marker="s", color=c, mec=ec or c, ms=6)
+        ax.text(-0.24, y, t, fontsize=6.3, va="center", color=INKC)
     fc = (aur or {}).get("fc", "")
-    ax.text(1.15, -1.45, f"center {my_grid} (azimuthal equidistant)\nOVATION {fc[:16].replace('T', ' ')} UTC" if fc
-            else f"center {my_grid} (azimuthal equidistant)\nOVATION: not available", fontsize=6, ha="right", va="bottom", color="#6b7f92")
+    ax.text(1.17, -1.48, f"center {my_grid} (azimuthal equidistant)\n"
+            f"day/night at {when:%Y-%m-%d %H:%M} UTC\n"
+            + (f"OVATION {fc[:16].replace('T', ' ')} UTC" if fc else "OVATION: not available"),
+            fontsize=6, ha="right", va="bottom", color="#9fb0c2")
     ax.set_xlim(-1.2, 1.2); ax.set_ylim(-1.5, 1.15)
     fig.tight_layout(pad=0.2)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png")
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
     return buf.getvalue()
 
@@ -270,7 +352,8 @@ def for_notice(n: dict, aur, op: dict | None = None) -> dict | None:
     res = analyse(st, pos[0], pos[1], aur)
     res["rows"].append(("位置の根拠", how))
     try:
-        res["png"] = draw(st, my_grid, pos[0], pos[1], n.get("dx") or getattr(ent, "prefix", ""), res, aur)
+        res["png"] = draw(st, my_grid, pos[0], pos[1], n.get("dx") or getattr(ent, "prefix", ""), res, aur,
+                         n.get("time") if hasattr(n.get("time"), "astimezone") else None)
     except Exception:  # noqa: BLE001
         res["png"] = None
     return res
