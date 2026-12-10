@@ -133,6 +133,11 @@ def skew_search(st, az0, km0, tla, tlo, aur):
     return cand[0]
 
 
+def _detour(dkm):
+    """遠回りの距離の書き方（100 km 未満は「ほとんどなし」）"""
+    return "遠回りはほとんどなし" if dkm < 100 else f"遠回り約 {round(dkm / 100) * 100:,.0f} km"
+
+
 def analyse(st, tla, tlo, aur):
     """方位の助言。戻り値は数値と、メールに載せる行（日本語）"""
     az, km = bearing_dist(st[0], st[1], tla, tlo)
@@ -151,7 +156,7 @@ def analyse(st, tla, tlo, aur):
         rows.append(("おすすめの方位", f"短経路 {az:.0f}°"))
     elif sk:
         side = "右（時計回り）" if sk["off"] > 0 else "左（反時計回り）"
-        rows.append(("おすすめの方位", f"ずらして {sk['az']:.0f}°（{side}に {abs(sk['off'])}°、遠回り約 {round((sk['km'] - km) / 100) * 100:,.0f} km）。"
+        rows.append(("おすすめの方位", f"ずらして {sk['az']:.0f}°（{side}に {abs(sk['off'])}°、{_detour(sk['km'] - km)}）。"
                                      "オーロラ帯を避けて曲がって届く経路の目安で、届く保証ではありません"))
     else:
         rows.append(("おすすめの方位", f"短経路 {az:.0f}° はオーロラ帯を通り、避ける方位が見つかりません。"
@@ -266,3 +271,66 @@ def for_notice(n: dict, aur) -> dict | None:
     except Exception:  # noqa: BLE001
         res["png"] = None
     return res
+
+
+# ---------------------------------------------------------------- PC 側の通知（dxcc_notify.py・dxscape_watch.py）用（2026-12-10 追加）
+PHONE_URL = "https://ja1bbe.github.io/ja1bbe-iono/m.html"
+_AUR = {"data": None, "t": 0.0, "busy": False}
+
+
+def phone_url(call: str) -> str:
+    """スマートフォン版の宇宙天気（その局を入れた状態で開く）"""
+    from urllib.parse import quote
+    return f"{PHONE_URL}?dx={quote((call or '').upper(), safe='/')}"
+
+
+def _refresh_aurora():
+    import time
+    try:
+        d = load_aurora(timeout=30)
+        if d:
+            _AUR["data"], _AUR["t"] = d, time.time()
+    finally:
+        _AUR["busy"] = False
+
+
+def cached_aurora(max_age=600):
+    """OVATION を10分ごとに裏で取り直し、手元の最新を返す（待たない。まだ無ければ None）。
+    受信処理を止めないよう、取得は別スレッドで行う。1時間より古いものは使わない"""
+    import threading, time
+    now = time.time()
+    if now - _AUR["t"] > max_age and not _AUR["busy"]:
+        _AUR["busy"] = True
+        threading.Thread(target=_refresh_aurora, daemon=True).start()
+    return _AUR["data"] if now - _AUR["t"] < 3600 else None
+
+
+def recommend(st, tla, tlo, how):
+    """通知1件ぶんの「おすすめの方位」。st, (tla, tlo) は (緯度, 東経)。how は位置の根拠の文字列"""
+    res = analyse(st, tla, tlo, cached_aurora())
+    az, lp, sk = res["az"], res["lp"], res["skew"]
+    if not res["need"]:
+        short = f"短経路 {az:.0f}°（オーロラ帯にかかりません）"
+    elif sk:
+        side = "右" if sk["off"] > 0 else "左"
+        short = (f"ずらして {sk['az']:.0f}°（短経路 {az:.0f}° から{side}に {abs(sk['off'])}°、{_detour(sk['km'] - res['km'])}。"
+                 f"短経路はオーロラ帯を通ります）")
+    else:
+        short = f"短経路 {az:.0f}° はオーロラ帯を通り、避ける方位が見つかりません。長経路 {lp:.0f}° も候補"
+    res["line"] = f"おすすめの方位: {short}\n  位置: {how}"
+    res["rows"].append(("位置の根拠", how))
+    return res
+
+
+def rows_html(rows, font=""):
+    """メールの HTML に入れる表（方位／オーロラ帯／おすすめの方位／位置の根拠）"""
+    import html as _h
+    out = ""
+    for k, v in rows:
+        strong = k == "おすすめの方位"
+        out += (f'<tr><td style="{font}padding:6px 10px 6px 0;border-top:1px solid #D5DAE1;font-size:12px;color:#5A6573;'
+                f'vertical-align:top;white-space:nowrap;">{_h.escape(k)}</td>'
+                f'<td style="{font}padding:6px 0;border-top:1px solid #D5DAE1;font-size:{14 if strong else 13}px;'
+                f'{"font-weight:800;color:#1F4E8C;" if strong else "color:#1C2430;"}">{_h.escape(v)}</td></tr>')
+    return (f'<div style="{font}font-size:15px;font-weight:800;color:#1C2430;">方位とオーロラ帯（検証中）</div>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{out}</table>')
