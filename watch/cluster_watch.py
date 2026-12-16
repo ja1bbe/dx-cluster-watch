@@ -34,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ctydat  # noqa: E402
 import mailer  # noqa: E402
+import advice  # noqa: E402
+import pirate  # noqa: E402
 
 UTC = dt.timezone.utc
 UA = os.environ.get("WATCH_USER_AGENT", "dx-cluster-watch (amateur radio, non-commercial)")
@@ -117,10 +119,10 @@ def pick(d: dict, *keys):
     return None
 
 
-def fetch_dxsummit() -> list[dict]:
+def fetch_dxsummit(url: str = DXSUMMIT_URL) -> list[dict]:
     """DX SummitのJSON。項目名が変わっても読めるよう、候補を複数見る。
     （項目名は運用前に一度、実際の応答で確認すること）"""
-    data = json.loads(http_get(DXSUMMIT_URL))
+    data = json.loads(http_get(url))
     if isinstance(data, dict):
         data = pick(data, "spots", "data", "items") or []
     spots = []
@@ -213,6 +215,7 @@ def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datet
                 continue
             found.setdefault(name, []).append({**h, "band": band, "t": last})
     out = []
+    pv_ops = pv_spots = None   # 裏付けの確認に使う（見張りのエンティティがあるときだけ取得）
     for name, hs in found.items():   # 全バンド未交信なので、エンティティごとに1通（受信したバンドをまとめる）
         hs.sort(key=lambda x: int(x["band"].rstrip("m")), reverse=True)
         last = max(x["t"] for x in hs)
@@ -224,14 +227,44 @@ def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datet
         prev = parse_time(rec["last_notified"])
         if prev and now - prev < dedup:
             continue
-        rec["last_notified"] = now.isoformat(timespec="seconds")
         bands = "・".join(x["band"] for x in hs)
         # 相手のコールサイン（now.json の calls。受信した日本の局が多いもの・新しいものを先に）。2026-12-04 追加
         calls = sorted((c for x in hs for c in (x.get("calls") or [])), key=lambda c: (c.get("ja", 0), c.get("t", "")), reverse=True)
         dx = calls[0]["c"] if calls else ""
-        out.append({"source": "PSK", "dx": dx, "band": bands, "khz": None, "time": last, "entity": by_name[name],
-                    "comment": "", "spotter": "", "history": list(rec["history"]), "psk": hs})
         fields = "・".join(sorted({f for x in hs for f in (x.get("f") or [])})) or "-"
+        n = {"source": "PSK", "dx": dx, "band": bands, "khz": None, "time": last, "entity": by_name[name],
+             "comment": "", "spotter": "", "history": list(rec["history"]), "psk": hs}
+        # パイレーツの疑いがあるエンティティ（最初は北朝鮮だけ）は、裏付けを確かめる。2026-12-16 追加（pirate.py）
+        if pirate.watched(name):
+            if dx and dx.upper() in pirate.NEVER:
+                log_rows.append([now.isoformat(timespec="seconds"), "PSK", dx, name, bands, "", f"大区画 {fields}", "知らせない一覧のため省略"])
+                continue
+            if pv_ops is None:
+                pv_ops = advice.load_ops()
+            if pv_spots is None:
+                try:
+                    pv_spots = fetch_dxsummit(re.sub(r"limit=\d+", "limit=2000", DXSUMMIT_URL))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[DXSummit] 裏付けの取得失敗: {type(e).__name__}", file=sys.stderr)
+                    pv_spots = False
+            v = pirate.check(cty, name, dx, hs, pv_ops, None if pv_spots is False else pv_spots, now)
+            n["verify"] = v
+            prec = state.setdefault(f"PIRATE|{name}", {"history": [], "last_notified": None})
+            if not v["ok"]:
+                if prec.get("suspect_day") == pirate.today_jst(now):
+                    log_rows.append([now.isoformat(timespec="seconds"), "PSK", dx, name, bands, "", f"大区画 {fields}", "要確認（今日は通知済み）"])
+                    continue
+                prec["suspect_day"] = pirate.today_jst(now)
+                prec["last_notified"] = now.isoformat(timespec="seconds")
+                n["suspect"] = True
+                out.append(n)
+                log_rows.append([now.isoformat(timespec="seconds"), "PSK", dx, name, bands, "", f"大区画 {fields}", "要確認で通知"])
+                continue
+            if prec.get("suspect_day"):
+                n["confirmed"] = True   # 先に「要確認」で知らせたもの
+                prec["suspect_day"] = None
+        rec["last_notified"] = now.isoformat(timespec="seconds")
+        out.append(n)
         log_rows.append([now.isoformat(timespec="seconds"), "PSK", dx, name, bands, "", f"大区画 {fields}", "通知"])
     n_unworked = len(found)
     return out, n_unworked

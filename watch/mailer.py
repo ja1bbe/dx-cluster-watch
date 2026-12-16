@@ -162,6 +162,11 @@ def subject(n: dict, test: bool = False) -> str:
     # dxscape_watch.py と同じ形: [起源] 印 バンド コール (エンティティ)
     # 印は dxcc_notify.SUBJECT_MARK['ATNO'] と同じものを、リポジトリ変数 ATNO_MARK に入れておく
     mark = os.environ.get("ATNO_MARK") or "全バンド初"
+    if n.get("suspect"):   # 裏付けの無い、パイレーツの疑いがある受信（pirate.py）。全バンド初の印は付けない
+        s = f"[PSK]［要確認］{n['band']} {n['dx'] or n['entity'].name}（パイレーツの可能性）"
+        return ("【試験】" if test else "") + s
+    if n.get("confirmed"):
+        mark = f"{mark}（確認済み）"
     if n["source"] == "PSK":   # 相手のコールサインが分かればそれも、分からなければエンティティ名だけ
         s = (f"[PSK] {mark} {n['band']} {n['dx']} ({n['entity'].name})（日本で受信）" if n.get("dx")
              else f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）")
@@ -272,6 +277,25 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
                    f'白い点線が 0°・±30°・±70°（地磁気を双極子で近似）。'
                    f'どの方位で呼ぶかは、オペレーターの判断です。</p>')
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
+    # 裏付けの確認（パイレーツの疑いがあるエンティティだけ。pirate.py、2026-12-16 追加）
+    title, vf_html = "全バンド初", ""
+    vf = n.get("verify")
+    if vf:
+        vf_tbl = "".join(
+            f'<tr><td style="padding:4px 10px;color:#666;white-space:nowrap">{e(k)}</td>'
+            f'<td style="padding:4px 10px">{e(v)}</td></tr>' for k, v in vf["rows"])
+        if n.get("suspect"):
+            title = "要確認（パイレーツの可能性）"
+            head = ("ペディションの登録も、DXクラスターのスポットもありません。パイレーツ（なりすまし）の可能性があります。"
+                    "このエンティティの要確認の通知は1日1回だけです。あとで裏付けが取れたら「全バンド初（確認済み）」で知らせます。")
+            box = "#fdecea"
+        else:
+            title = "全バンド初（確認済み）" if n.get("confirmed") else "全バンド初"
+            head = f"パイレーツの疑いがあるエンティティのため確かめました。裏付け：{vf['basis']}。"
+            box = "#eaf5ea"
+        vf_html = (f'<div style="background:{box};padding:6px 10px;border-radius:4px;margin:4px 0 8px">'
+                   f'<div style="font-size:14px;margin-bottom:4px">{e(head)}</div>'
+                   f'<table style="border-collapse:collapse;font-size:14px">{vf_tbl}</table></div>')
     note = (("日本の局が、このエンティティの信号を受信しました。"
              + ("「受信した局」の周波数は、ダイヤルではなく信号そのものの周波数です（FT8 なら、ダイヤル＋音の高さ）。"
                 if any(x.get("calls") for x in psk) else "コールサインと周波数は分かりません。")
@@ -280,8 +304,8 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
     return f"""<html><body style="font-family:sans-serif">
 <div><span style="background:{color};color:#fff;padding:3px 10px;border-radius:4px;font-weight:bold">{e(n['source'])}</span>
 <span style="color:#666;margin-left:8px">{e(kind)}</span></div>
-<h2 style="margin:10px 0 6px">全バンド初　{e(n['band'])} {e(n['dx'] or ent.name)}</h2>
-<table style="border-collapse:collapse;font-size:14px">{table}</table>
+<h2 style="margin:10px 0 6px">{e(title)}　{e(n['band'])} {e(n['dx'] or ent.name)}</h2>
+{vf_html}<table style="border-collapse:collapse;font-size:14px">{table}</table>
 <p style="font-size:small;color:#666">{e(note)}</p>
 {pm_html}{adv_html}{imgs}{err}
 </body></html>"""
@@ -301,6 +325,8 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
                 + "\n".join(f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局" for x in p))
     else:
         text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
+    if n.get("verify"):
+        text += "\n" + "".join(f"\n{k}：{v}" for k, v in n["verify"]["rows"])
     try:
         text += "".join(f"\n{k}：{v}" for k, v in advice.rows(n, ops or []))
     except Exception:
