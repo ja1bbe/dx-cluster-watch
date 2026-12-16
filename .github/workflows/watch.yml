@@ -50,6 +50,10 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           ATNO_MARK: ${{ vars.ATNO_MARK }}
+          # パイレーツの疑いがあるエンティティの確認（pirate.py。空なら既定＝DPR of Korea だけ）
+          PIRATE_WATCH: ${{ vars.PIRATE_WATCH }}
+          PIRATE_TRUST: ${{ vars.PIRATE_TRUST }}
+          PIRATE_NEVER: ${{ vars.PIRATE_NEVER }}
           WATCH_MODE: ${{ vars.WATCH_MODE }}
           WATCH_TEST: ${{ inputs.test }}
           PRETEND_UNWORKED: ${{ inputs.pretend_unworked }}
