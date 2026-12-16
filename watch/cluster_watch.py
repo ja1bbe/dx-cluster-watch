@@ -181,7 +181,7 @@ def load_worked(args) -> set[str]:
 
 
 def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datetime,
-                dedup: dt.timedelta, log_rows: list) -> tuple[list[dict], int]:
+                dedup: dt.timedelta, log_rows: list, data: dict | None = None) -> tuple[list[dict], int]:
     """日本の局が PSK Reporter で受信した、全バンド未交信のエンティティ。
     相手のコールサインと周波数は now.json の calls にあれば添える（直近3時間・バンドごと最大3局。2026-12-04 から）。
 
@@ -189,9 +189,13 @@ def psk_notices(cty: ctydat.CtyDat, worked: set[str], state: dict, now: dt.datet
     クラスターのスポットと同じ時間帯のいずれかを満たす「確かな受信」だけ。最後の受信が60分以内のものを、
     同じエンティティ＋バンドは6時間に1回だけ知らせる。クラスターで同じエンティティ＋バンドを
     知らせたばかりのときは出さない。
+
+    data を渡すと now.json の代わりにそれを使う（rare_watch.py の隙間のない見張りから。2026-12-16 追加）。
     """
     try:
-        if NOW_URL.startswith(("http://", "https://")):
+        if data is not None:
+            pass
+        elif NOW_URL.startswith(("http://", "https://")):
             data = json.loads(http_get(NOW_URL))
         else:
             data = json.loads(Path(NOW_URL).read_text(encoding="utf-8"))
@@ -355,6 +359,19 @@ def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
                     test=args.test or os.environ.get("WATCH_TEST") == "true")
 
 
+def merge_rare_state(state: dict, path: Path) -> None:
+    """rare_watch.py（隙間のない見張り）が知らせた記録を取り込み、同じものを二重に知らせないようにする"""
+    try:
+        rare = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        return
+    for k, r in rare.items():
+        cur = state.get(k)
+        if (cur is None or (parse_time(r.get("last_notified")) or dt.datetime.min.replace(tzinfo=UTC))
+                > (parse_time(cur.get("last_notified")) or dt.datetime.min.replace(tzinfo=UTC))):
+            state[k] = r
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", default="state/notified.json", help="通知済みの記録")
@@ -374,6 +391,7 @@ def main() -> None:
 
     state_path = Path(args.state)
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    merge_rare_state(state, state_path.with_name("rare_notified.json"))
     cty = ctydat.load(Path(args.cty))
 
     while True:

@@ -168,6 +168,8 @@ def subject(n: dict, test: bool = False) -> str:
         return ("【試験】" if test else "") + s
     if n.get("confirmed"):
         mark = f"{mark}（確認済み）"
+    if n.get("rare_call"):   # 交信済みのエンティティでも、見張りの一覧（RARE_CALLS）に入れた珍しいコール（rare_watch.py）
+        mark = "珍局"
     if n["source"] == "PSK":   # 相手のコールサインが分かればそれも、分からなければエンティティ名だけ
         s = (f"[PSK] {mark} {n['band']} {n['dx']} ({n['entity'].name})（日本で受信）" if n.get("dx")
              else f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）")
@@ -205,7 +207,8 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
     psk = n.get("psk")
     if psk:
         kind = "日本の局の受信（PSK Reporter）"
-        per = [f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局・抜き取り{x.get('s', '-')}回"
+        per = [f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局・"
+               + (f"見張りで{x.get('s', '-')}分間受信" if x.get("live") else f"抜き取り{x.get('s', '-')}回")
                + (f"、{x['snr']} dB" if x.get("snr") is not None else "") + f"（最後 {x['t']:%H:%M} UTC）" for x in psk]
         calls = [f"{x['band']}：{c['c']}"
                  + (f"　{c['khz']:.1f} kHz" if c.get("khz") else "")
@@ -279,7 +282,7 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
                    f'どの方位で呼ぶかは、オペレーターの判断です。</p>')
     err = f'<p style="color:#999;font-size:12px">{e(sw["error"])}</p>' if sw.get("error") else ""
     # 裏付けの確認（パイレーツの疑いがあるエンティティだけ。pirate.py、2026-12-16 追加）
-    title, vf_html = "全バンド初", ""
+    title, vf_html = ("珍局（見張りの一覧）" if n.get("rare_call") else "全バンド初"), ""
     vf = n.get("verify")
     if vf:
         vf_tbl = "".join(
