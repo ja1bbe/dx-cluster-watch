@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import urllib.parse
 import io
 import json
 import os
@@ -293,9 +294,16 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
             title = "全バンド初（確認済み）" if n.get("confirmed") else "全バンド初"
             head = f"パイレーツの疑いがあるエンティティのため確かめました。裏付け：{vf['basis']}。"
             box = "#eaf5ea"
+        # 人が確かめるための QRZ.com のページ（2026-12-16 追加。自動の判定には使わない）
+        qrz = ""
+        if n.get("dx"):
+            u = "https://www.qrz.com/db/" + urllib.parse.quote(n["dx"].upper(), safe="/")
+            qrz = (f'<div style="font-size:14px;margin-top:6px">QRZ.com で確かめる：<a href="{e(u)}">{e(n["dx"])}</a>'
+                   f'<span style="color:#666;font-size:12px">（ページが無い、または「パイレーツ」の書き込みがないかを見てください。'
+                   f'ページがあっても本物とは限りません）</span></div>')
         vf_html = (f'<div style="background:{box};padding:6px 10px;border-radius:4px;margin:4px 0 8px">'
                    f'<div style="font-size:14px;margin-bottom:4px">{e(head)}</div>'
-                   f'<table style="border-collapse:collapse;font-size:14px">{vf_tbl}</table></div>')
+                   f'<table style="border-collapse:collapse;font-size:14px">{vf_tbl}</table>{qrz}</div>')
     note = (("日本の局が、このエンティティの信号を受信しました。"
              + ("「受信した局」の周波数は、ダイヤルではなく信号そのものの周波数です（FT8 なら、ダイヤル＋音の高さ）。"
                 if any(x.get("calls") for x in psk) else "コールサインと周波数は分かりません。")
@@ -327,6 +335,8 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
         text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
     if n.get("verify"):
         text += "\n" + "".join(f"\n{k}：{v}" for k, v in n["verify"]["rows"])
+        if n.get("dx"):
+            text += f"\nQRZ.com：https://www.qrz.com/db/{urllib.parse.quote(n['dx'].upper(), safe='/')}"
     try:
         text += "".join(f"\n{k}：{v}" for k, v in advice.rows(n, ops or []))
     except Exception:
