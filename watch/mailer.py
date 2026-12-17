@@ -17,6 +17,7 @@ import smtplib
 import ssl
 import urllib.request
 
+import callcheck
 import advice
 import pathmap
 from email.message import EmailMessage
@@ -166,6 +167,9 @@ def subject(n: dict, test: bool = False) -> str:
     if n.get("suspect"):   # 裏付けの無い、パイレーツの疑いがある受信（pirate.py）。全バンド初の印は付けない
         s = f"[PSK]［要確認］{n['band']} {n['dx'] or n['entity'].name}（パイレーツの可能性）"
         return ("【試験】" if test else "") + s
+    if n.get("miscall"):   # 1文字違いのコールが PSK Reporter で受信されている（callcheck.py）。全バンド初の印は付けない
+        s = f"[{n['source']}]［要確認］{n['band']} {n['dx']}（{n['miscall']['cand']} の誤りの可能性）"
+        return ("【試験】" if test else "") + s
     if n.get("confirmed"):
         mark = f"{mark}（確認済み）"
     if n.get("rare_call"):   # 交信済みのエンティティでも、見張りの一覧（RARE_CALLS）に入れた珍しいコール（rare_watch.py）
@@ -284,6 +288,11 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
     # 裏付けの確認（パイレーツの疑いがあるエンティティだけ。pirate.py、2026-12-16 追加）
     title, vf_html = ("珍局（見張りの一覧）" if n.get("rare_call") else "全バンド初"), ""
     vf = n.get("verify")
+    mc = n.get("miscall")
+    if mc:
+        title = "要確認（コールの誤りの可能性）"
+        vf_html = (f'<div style="background:#fff4e0;padding:6px 10px;border-radius:4px;margin:4px 0 8px;font-size:14px">'
+                   f'{e(callcheck.note(n["dx"], mc))}</div>')
     if vf:
         vf_tbl = "".join(
             f'<tr><td style="padding:4px 10px;color:#666;white-space:nowrap">{e(k)}</td>'
@@ -336,6 +345,8 @@ def build_message(n: dict, sw: dict, charts, sender: str, to: str, test: bool,
                 + "\n".join(f"{x['band']}：大区画 {'・'.join(x.get('f') or []) or '-'}、日本の局 最大{x.get('ja', '-')}局" for x in p))
     else:
         text = f"{subject(n, test)}\n{n['entity'].name}  {n['khz']:.1f} kHz  {n['time']:%H:%M} UTC"
+    if n.get("miscall"):
+        text += "\n\n" + callcheck.note(n["dx"], n["miscall"])
     if n.get("verify"):
         text += "\n" + "".join(f"\n{k}：{v}" for k, v in n["verify"]["rows"])
         if n.get("dx"):

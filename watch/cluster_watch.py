@@ -36,6 +36,7 @@ import ctydat  # noqa: E402
 import mailer  # noqa: E402
 import advice  # noqa: E402
 import pirate  # noqa: E402
+import callcheck  # noqa: E402
 
 UTC = dt.timezone.utc
 UA = os.environ.get("WATCH_USER_AGENT", "dx-cluster-watch (amateur radio, non-commercial)")
@@ -295,6 +296,12 @@ def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
     # 交信済みの件数は公開ログに出しても未交信のエンティティは分からないので出す（一覧のずれに気付くため）
     counts = {"交信済み": len(worked), "取得": len(spots), "JA局FT8": 0, "未交信": 0, "通知": 0}
     notices, log_rows = [], []
+    # PSK Reporter の受信（スポットのコールの照らし合わせと、PSK の通知に使う）
+    try:
+        now_data = (callcheck.fetch_now(NOW_URL) if NOW_URL.startswith(("http://", "https://"))
+                    else json.loads(Path(NOW_URL).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        now_data = None
     for s in sorted(spots, key=lambda s: s["time"]):
         if not (now - window <= s["time"] <= now + dt.timedelta(minutes=2)):
             continue
@@ -325,10 +332,16 @@ def run_once(args, cty: ctydat.CtyDat, worked: set[str], state: dict) -> None:
             continue
         rec["last_notified"] = now.isoformat(timespec="seconds")
         rec["ent"] = ent.name
-        notices.append({**s, "dx": dx, "band": band, "entity": ent, "history": list(rec["history"])})
+        # コールの入力の誤りの疑い（PSK Reporter では1文字違いのコールが受信されている）。2026-12-17 追加（callcheck.py）
+        mc = callcheck.check(dx, band, now, now_data)
+        if mc:
+            ce = cty.lookup(mc["cand"])
+            mc["name"] = ce.name if ce else mc.get("name", "")
+        notices.append({**s, "dx": dx, "band": band, "entity": ent, "history": list(rec["history"]), "miscall": mc})
         log_rows.append([now.isoformat(timespec="seconds"), s["source"], dx, ent.name,
-                         band, f"{s['khz']:.1f}", s["spotter"], "通知"])
-    psk = psk_notices(cty, worked, state, now, dedup, log_rows)
+                         band, f"{s['khz']:.1f}", s["spotter"],
+                         f"要確認（{mc['cand']} の誤りの可能性）" if mc else "通知"])
+    psk = psk_notices(cty, worked, state, now, dedup, log_rows, data=now_data)
     counts["PSK未交信"] = psk[1]
     notices += psk[0]
     counts["通知"] = len(notices)
