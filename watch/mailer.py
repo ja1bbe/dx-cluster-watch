@@ -18,6 +18,7 @@ import ssl
 import urllib.request
 
 import callcheck
+import spotkind
 import advice
 import pathmap
 from email.message import EmailMessage
@@ -178,7 +179,8 @@ def subject(n: dict, test: bool = False) -> str:
         s = (f"[PSK] {mark} {n['band']} {n['dx']} ({n['entity'].name})（日本で受信）" if n.get("dx")
              else f"[PSK] {mark} {n['band']} {n['entity'].name}（日本で受信）")
     else:
-        s = f"[{n['source']}] {mark} {n['band']} {n['dx']} ({n['entity'].name})"
+        s = (f"[{n['source']}] {mark} {n['band']} {n['dx']} ({n['entity'].name})"
+             + spotkind.subject_tail(n.get("comment", ""), n.get("spotter", "")))
     return ("【試験】" if test else "") + s
 
 
@@ -236,6 +238,7 @@ def build_html(n: dict, sw: dict, cids: dict[str, str], ops: list[dict] | None =
         ("スポット時刻", f"{t:%H:%M} UTC（{t.astimezone(JST):%H:%M} JST）"),
         ("コメント", n.get("comment") or "-"),
         ("スポッター", n.get("spotter") or "-"),
+        ] + spotkind.rows(n.get("comment", ""), n.get("spotter", "")) + [   # 受信のみ・交信の報告（spotkind.py）
         ("通知したPC", "GitHub（IC-7850停止中の代行）"),
         ]
         hist = _history_text(n)
