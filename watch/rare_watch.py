@@ -52,11 +52,13 @@ class Watch:
         self.rep = defaultdict(list)    # (エンティティ名, バンド, コール) -> [(時刻, 受信局の番号, 受信局の大区画, kHz, SNR)]
         self.rx_ids: dict[str, int] = {}  # 受信局 → 番号（コールサインは外に出さない）
         self.count = 0
+        self.ja_all = 0   # 日本の局が海外の局を受信した報告の総数（配信が届いているかの確認用）
 
     def add(self, m: dict) -> None:
         try:
             if str(m.get("ra", "")) != JAPAN or str(m.get("sa", "")) == JAPAN:
                 return
+            self.ja_all += 1
             band = str(m.get("b") or "").lower()
             if band not in BANDS:
                 return
@@ -285,7 +287,7 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001  1回の失敗で見張りを止めない
             print(f"[見張り] 確認で失敗: {type(e).__name__}: {e}", file=sys.stderr)
     stop.set()
-    print(f"[見張り] 終了。受け取った対象の報告 {w.count}件、通知 {total}件")
+    print(f"[見張り] 終了。日本の局の受信の報告 {w.ja_all}件のうち対象 {w.count}件、通知 {total}件")
 
 
 if __name__ == "__main__":
